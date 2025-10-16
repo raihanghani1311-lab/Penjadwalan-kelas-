@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Aplikasi Penjadwalan dan Absensi Kelas (Offline)</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Inter Font -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Inter', sans-serif; background-color: #f3f4f6; }
+        .card { background-color: white; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1); border-radius: 1rem; padding: 1.5rem; }
+        .modal-overlay { background-color: rgba(17, 24, 39, 0.7); }
+    </style>
+</head>
+<body>
+
+    <!-- Kontainer Utama Aplikasi -->
+    <div id="app" class="min-h-screen">
+        <!-- Konten akan dirender di sini oleh JavaScript -->
+        <div class="flex justify-center items-center h-screen">
+            <div class="text-center p-8 text-gray-600 card">Memuat Aplikasi...</div>
+        </div>
+    </div>
+
+    <script>
+        // --- KONFIGURASI DAN DATA LOKAL ---
+        
+        const MOCK_USERS_ARRAY = [
+          { id: 'admin-001', name: 'Administrator', role: 'admin' },
+          { id: 'guru-001', name: 'Budi Santoso', role: 'teacher', class: 'X-A' },
+          { id: 'siswa-001', name: 'Ani Wijaya', role: 'student', class: 'X-A' },
+          { id: 'siswa-002', name: 'Dedi Kurniawan', role: 'student', class: 'X-A' },
+        ];
+        
+        const INITIAL_SCHEDULE = [
+          { id: 'S1', day: 'Senin', time: '08:00', subject: 'Matematika', class: 'X-A', teacher: 'Budi Santoso', isActive: true },
+          { id: 'S2', day: 'Senin', time: '09:30', subject: 'Fisika', class: 'X-A', teacher: 'Citra Dewi', isActive: true },
+          { id: 'S3', day: 'Selasa', time: '08:00', subject: 'Kimia', class: 'X-A', teacher: 'Dewi Purnama', isActive: true },
+        ];
+        
+        const DAYS_OF_WEEK = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat'];
+
+        // --- STATE GLOBAL APLIKASI ---
+        let appState = {
+            user: null, // { id, name, role, class }
+            isAuthReady: false,
+            schedules: [],
+            selfAttendance: {}, // { 'date-userId': { data } }
+            studentAttendance: {}, // { 'date-class-studentId': { data } }
+            modal: { isOpen: false, content: null, title: '' }
+        };
+
+        // --- UTILITY DATA LOKAL (localStorage) ---
+        
+        // Memuat data dari localStorage atau menggunakan data awal
+        function loadInitialData() {
+            try {
+                const storedSchedules = JSON.parse(localStorage.getItem('offline_schedules'));
+                const storedSelfAttendance = JSON.parse(localStorage.getItem('offline_selfAttendance'));
+                const storedStudentAttendance = JSON.parse(localStorage.getItem('offline_studentAttendance'));
+
+                appState.schedules = storedSchedules && storedSchedules.length > 0 ? storedSchedules : INITIAL_SCHEDULE;
+                appState.selfAttendance = storedSelfAttendance || {};
+                appState.studentAttendance = storedStudentAttendance || {};
+                appState.isAuthReady = true;
+
+            } catch (error) {
+                console.error("Gagal memuat data dari localStorage:", error);
+                appState.schedules = INITIAL_SCHEDULE;
+                appState.isAuthReady = true;
+            }
+        }
+
+        // Menyimpan semua state ke localStorage
+        function saveDataToLocalStorage() {
+            localStorage.setItem('offline_schedules', JSON.stringify(appState.schedules));
+            localStorage.setItem('offline_selfAttendance', JSON.stringify(appState.selfAttendance));
+            localStorage.setItem('offline_studentAttendance', JSON.stringify(appState.studentAttendance));
+        }
+
+        const getCurrentDate = () => new Date().toISOString().slice(0, 10);
+        const getCurrentTime = () => new Date().toTimeString().slice(0, 5);
+        const generateId = (prefix) => `${prefix}-${Date.now()}`;
+
+        // Fungsi untuk mengurutkan jadwal
+        const sortSchedules = (schedules) => {
+            const dayOrder = { Senin: 1, Selasa: 2, Rabu: 3, Kamis: 4, Jumat: 5 };
+            return [...schedules].sort((a, b) => {
+              if (dayOrder[a.day] !== dayOrder[b.day]) {
+                return dayOrder[a.day] - dayOrder[b.day];
+              }
+              return a.time.localeCompare(b.time);
+            });
+        };
+
+        // --- KOMPONEN UI (RENDERING) ---
+        
+        // --- Modal Komponen ---
+        function renderModal() {
+            if (!appState.modal.isOpen) return '';
+
+            return `
+                <div id="global-modal" class="modal-overlay fixed inset-0 flex items-center justify-center p-4 z-50">
+                    <div class="card max-w-xl w-full relative">
+                        <h2 class="text-2xl font-bold mb-4 text-gray-800 border-b pb-2">${appState.modal.title}</h2>
+                        <button onclick="closeModal()" class="absolute top-6 right-6 text-gray-400 hover:text-gray-600">
+                            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                        </button>
+                        <div class="mt-4" id="modal-content">
+                            ${appState.modal.content}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+        window.closeModal = () => {
+            appState.modal = { isOpen: false, content: null, title: '' };
+            renderApp();
+        };
+
+        // --- Login Screen ---
+        function renderLogin() {
+            if (!appState.isAuthReady) {
+                return `
+                    <div class="flex justify-center items-center h-screen">
+                        <div class="text-center p-8 text-gray-600 card">
+                            <p>Memuat data lokal...</p>
+                        </div>
+                    </div>
+                `;
+            }
+
+            return `
+                <div class="flex justify-center items-center h-screen p-4">
+                    <div class="card max-w-md w-full">
+                        <h2 class="text-3xl font-bold mb-4 text-gray-800 border-b pb-2">Sistem Penjadwalan & Absensi (OFFLINE)</h2>
+                        <p class="text-sm text-gray-500 mb-4">
+                            Silakan masukkan nama peran Anda (Contoh: <code>admin</code>, <code>guru1</code>, atau <code>siswa1</code>).
+                        </p>
+                        <div class="space-y-4">
+                            <input type="text" id="login-username" placeholder="Nama Pengguna (Contoh: admin)" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition duration-150" />
+                            <button id="login-button" class="w-full px-4 py-2 font-semibold rounded-xl bg-blue-600 text-white hover:bg-blue-700 transition duration-200">
+                                Masuk
+                            </button>
+                            <p id="login-error" class="text-red-500 text-sm mt-2 hidden"></p>
+                        </div>
+                        <div class="mt-6 p-3 bg-blue-50 rounded-lg text-sm">
+                            <p class="font-semibold text-blue-800">Peran yang tersedia:</p>
+                            <ul class="list-disc list-inside text-blue-700">
+                                <li>Admin (Ketik: admin)</li>
+                                <li>Guru (Ketik: guru1) - Kelas X-A</li>
+                                <li>Siswa (Ketik: siswa1 atau siswa2) - Kelas X-A</li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        // --- Schedule Table Renderer ---
+        function renderScheduleTable(schedules, userRole) {
+            const activeSchedules = schedules.filter(s => s.isActive !== false);
+            const sorted = sortSchedules(activeSchedules);
+            
+            let rows = sorted.length === 0 ? `
+                <tr>
+                    <td colspan="${userRole === 'admin' ? 6 : 5}" class="px-4 py-4 text-center text-gray-500">
+                        Tidak ada jadwal yang tersedia.
+                    </td>
+                </tr>
+            ` : sorted.map(s => `
+                <tr class="hover:bg-gray-50" data-id="${s.id}">
+                    <td class="px-4 py-4 whitespace-nowrap text-sm font-medium text-gray-900">${s.day}</td>
+                    <td class="px-4 py-4 whitespace-nowrap text-sm text-gray-500">${s.time}</td>
+                    <td class="px-4 py-4 whitespace-nowrap text-sm text-gray-500">${s.subject}</td>
+                    <td class="px-4 py-4 whitespace-nowrap text-sm text-gray-500">${s.class}</td>
+                    <td class="px-4 py-4 whitespace-nowrap text-sm text-gray-500">${s.teacher}</td>
+                    ${userRole === 'admin' ? `
+                        <td class="px-4 py-4 whitespace-nowrap text-sm font-medium">
+                            <button onclick="openScheduleModal('${s.id}')" class="mr-2 p-1 text-xs font-semibold rounded-lg bg-gray-200 text-gray-800 hover:bg-gray-300">
+                                Edit
+                            </button>
+                            <button onclick="deleteSchedule('${s.id}')" class="p-1 text-xs font-semibold rounded-lg bg-red-100 text-red-600 hover:bg-red-200">
+                                Hapus
+                            </button>
+                        </td>
+                    ` : ''}
+                </tr>
+            `).join('');
+
+            return `
+                <div class="overflow-x-auto border rounded-xl">
+                    <table class="min-w-full divide-y divide-gray-200">
+                        <thead class="bg-gray-50">
+                            <tr>
+                                <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Hari</th>
+                                <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Waktu</th>
+                                <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Mata Pelajaran</th>
+                                <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Kelas</th>
+                                <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Guru</th>
+                                ${userRole === 'admin' ? '<th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Aksi</th>' : ''}
+                            </tr>
+                        </thead>
+                        <tbody class="bg-white divide-y divide-gray-200">
+                            ${rows}
+                        </tbody>
+                    </table>
+                </div>
+            `;
+        }
+
+        // --- Admin Dashboard: Schedule Manager ---
+        function renderScheduleManager(user) {
+            return `
+                <div class="card space-y-6">
+                    <div class="flex justify-between items-center">
+                        <h3 class="text-xl font-bold text-gray-800">Manajemen Jadwal Pelajaran</h3>
+                        ${user.role === 'admin' ? `
+                            <button onclick="openScheduleModal()" class="px-4 py-2 font-semibold rounded-xl bg-blue-600 text-white hover:bg-blue-700 transition duration-200">
+                                + Tambah Jadwal Baru
+                            </button>
+                        ` : ''}
+                    </div>
+                    ${renderScheduleTable(appState.schedules, user.role)}
+                </div>
+            `;
+        }
+
+        // --- Teacher Dashboard: Attendance Taker ---
+        function renderAttendanceTaker(user) {
+            const students = MOCK_USERS_ARRAY.filter(u => u.role === 'student' && u.class === user.class);
+            const today = getCurrentDate();
+            
+            // Get current student attendance for today's date
+            const todayAttendance = MOCK_USERS_ARRAY.filter(u => u.role === 'student' && u.class === user.class).map(student => {
+                const docKey = `${today}-${user.class}-${student.id}`;
+                const record = appState.studentAttendance[docKey] || { status: 'Belum Absen' };
+                return { ...student, status: record.status };
+            });
+
+            let studentRows = todayAttendance.map(student => `
+                <tr class="hover:bg-gray-50" data-student-id="${student.id}">
+                    <td class="px-4 py-4 whitespace-nowrap text-sm font-medium">${student.name} (${student.id})</td>
+                    <td class="px-4 py-4 whitespace-nowrap text-sm text-gray-500">
+                        <select name="status" class="status-select rounded-lg border-gray-300 focus:border-blue-500 focus:ring-blue-500 w-full" data-student-id="${student.id}">
+                            <option value="Belum Absen" ${student.status === 'Belum Absen' ? 'selected' : ''}>Belum Absen</option>
+                            <option value="Hadir" ${student.status === 'Hadir' ? 'selected' : ''}>Hadir</option>
+                            <option value="Sakit" ${student.status === 'Sakit' ? 'selected' : ''}>Sakit</option>
+                            <option value="Izin" ${student.status === 'Izin' ? 'selected' : ''}>Izin</option>
+                            <option value="Alpa" ${student.status === 'Alpa' ? 'selected' : ''}>Alpa</option>
+                        </select>
+                    </td>
+                </tr>
+            `).join('');
+
+            return `
+                <div class="card space-y-4">
+                    <h3 class="text-xl font-bold text-gray-800">Absensi Siswa Kelas ${user.class}</h3>
+                    <div class="flex items-center space-x-4">
+                        <label class="text-sm font-medium">Tanggal Absen:</label>
+                        <input type="date" id="attendance-date" value="${today}" onchange="loadStudentAttendance()" class="px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition duration-150" />
+                    </div>
+
+                    <div class="overflow-x-auto border rounded-xl">
+                        <table class="min-w-full divide-y divide-gray-200">
+                            <thead class="bg-gray-50">
+                                <tr>
+                                    <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Nama Siswa</th>
+                                    <th class="px-4 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
+                                </tr>
+                            </thead>
+                            <tbody class="bg-white divide-y divide-gray-200" id="student-attendance-body">
+                                ${studentRows}
+                            </tbody>
+                        </table>
+                    </div>
+                    <button id="save-attendance-button" onclick="handleSaveStudentAttendance()" class="w-full px-4 py-2 font-semibold rounded-xl bg-green-600 text-white hover:bg-green-700 transition duration-200">
+                        Simpan Absensi
+                    </button>
+                    <p id="attendance-message" class="text-sm mt-2 hidden"></p>
+                </div>
+            `;
+        }
+
+        // --- Self Attendance ---
+        function renderSelfAttendance(user) {
+            const today = getCurrentDate();
+            const docKey = `${today}-${user.id}`;
+            const currentRecord = appState.selfAttendance[docKey];
+
+            const isCheckedIn = !!currentRecord?.checkIn;
+            const isCheckedOut = !!currentRecord?.checkOut;
+
+            const checkInButton = !isCheckedIn ? `
+                <button onclick="handleCheckIn()" class="px-4 py-2 font-semibold rounded-xl bg-blue-600 text-white hover:bg-blue-700 transition duration-200">
+                    Check-In Sekarang
+                </button>
+            ` : '';
+            
+            const checkOutButton = isCheckedIn && !isCheckedOut ? `
+                <button onclick="handleCheckOut()" class="px-4 py-2 font-semibold rounded-xl bg-gray-200 text-gray-800 hover:bg-gray-300 transition duration-200">
+                    Check-Out Sekarang
+                </button>
+            ` : '';
+
+            return `
+                <div class="card space-y-4">
+                    <h3 class="text-xl font-bold text-gray-800">Absensi Diri (${user.role === 'teacher' ? 'Guru' : 'Siswa'})</h3>
+                    <p class="text-sm text-gray-600">Tanggal Hari Ini: <span class="font-semibold">${today}</span></p>
+
+                    <div id="self-attendance-message" class="p-3 bg-red-100 text-red-700 rounded-lg text-sm hidden"></div>
+
+                    <div class="flex space-x-4">
+                        ${checkInButton}
+                        ${checkOutButton}
+                    </div>
+
+                    <div class="p-3 border rounded-lg bg-gray-50">
+                        <p class="text-sm">Status Anda:</p>
+                        <p class="font-bold text-lg ${isCheckedIn && !isCheckedOut ? 'text-green-600' : isCheckedOut ? 'text-purple-600' : 'text-gray-500'}">
+                            ${isCheckedIn ? (isCheckedOut ? 'SELESAI KERJA/BELAJAR' : 'HADIR (Check-In)') : 'BELUM CHECK-IN'}
+                        </p>
+                        ${isCheckedIn ? `<p class="text-sm">Waktu Check-In: ${currentRecord.checkIn}</p>` : ''}
+                        ${isCheckedOut ? `<p class="text-sm">Waktu Check-Out: ${currentRecord.checkOut}</p>` : ''}
+                    </div>
+                </div>
+            `;
+        }
+
+
+        // --- DASHBOARD LAYOUTS ---
+        function renderDashboard() {
+            const user = appState.user;
+            let content = '';
+
+            if (user.role === 'admin') {
+                content = `
+                    <div class="p-6 space-y-8">
+                        <h1 class="text-3xl font-extrabold text-gray-900">Dashboard Admin</h1>
+                        <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+                            <div class="card bg-blue-50 lg:col-span-1 h-full">
+                                <h3 class="text-xl font-bold text-blue-800 mb-3">Informasi Sistem</h3>
+                                <p class="text-blue-700">Selamat datang, ${user.name} (${user.id}).</p>
+                                <p class="mt-4 font-semibold text-blue-700">Fitur Admin:</p>
+                                <ul class="list-disc list-inside text-sm text-blue-600">
+                                    <li>Mengelola (Tambah/Edit/Hapus) Jadwal Pelajaran.</li>
+                                    <li>Semua data disimpan secara lokal di browser Anda.</li>
+                                </ul>
+                            </div>
+                            <div class="lg:col-span-2">
+                                ${renderScheduleManager(user)}
+                            </div>
+                        </div>
+                    </div>
+                `;
+            } else if (user.role === 'teacher') {
+                const teacherSchedules = appState.schedules.filter(s => s.teacher.includes(user.name.split(' ')[0]) && s.isActive); 
+                content = `
+                    <div class="p-6 space-y-8">
+                        <h1 class="text-3xl font-extrabold text-gray-900">Dashboard Guru</h1>
+                        <div class="card bg-blue-50">
+                            <p class="text-sm text-blue-700">Nama: ${user.name} | Kelas: ${user.class || 'N/A'} | ID Pengguna: ${user.id}</p>
+                        </div>
+                        <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                            ${renderSelfAttendance(user)}
+                            ${renderAttendanceTaker(user)}
+                        </div>
+                        <div class="card">
+                            <h3 class="text-xl font-bold text-gray-800 mb-4">Jadwal Mengajar Anda</h3>
+                            ${renderScheduleTable(teacherSchedules, user.role)}
+                        </div>
+                    </div>
+                `;
+            } else if (user.role === 'student') {
+                const studentSchedules = appState.schedules.filter(s => s.class === user.class && s.isActive);
+                content = `
+                    <div class="p-6 space-y-8">
+                        <h1 class="text-3xl font-extrabold text-gray-900">Dashboard Siswa</h1>
+                        <div class="card bg-green-50">
+                            <p class="text-sm text-green-700">Nama: ${user.name} | Kelas: ${user.class} | ID Pengguna: ${user.id}</p>
+                        </div>
+                        <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                            <div class="lg:col-span-1">
+                                ${renderSelfAttendance(user)}
+                            </div>
+                            <div class="lg:col-span-1 card">
+                                <h3 class="text-xl font-bold text-gray-800 mb-4">Informasi Absensi Anda</h3>
+                                <p class="text-gray-600">Rekap absensi Anda akan ditampilkan di sini (saat ini hanya fitur Check-In/Out).</p>
+                            </div>
+                        </div>
+                        <div class="card">
+                            <h3 class="text-xl font-bold text-gray-800 mb-4">Jadwal Kelas Anda</h3>
+                            ${renderScheduleTable(studentSchedules, user.role)}
+                        </div>
+                    </div>
+                `;
+            }
+
+            return `
+                <header class="bg-white shadow-md p-4 flex justify-between items-center sticky top-0 z-10">
+                    <div class="flex items-center space-x-2">
+                        <svg class="w-8 h-8 text-blue-600" fill="currentColor" viewBox="0 0 20 20"><path d="M10 2a8 8 0 100 16A8 8 0 0010 2zm1 12h-2v-2h2v2zm-2-4V6h2v4h-2z" /></svg>
+                        <h1 class="text-xl font-bold text-gray-800">SIM Sekolah - ${user.role.toUpperCase()} (Lokal)</h1>
+                    </div>
+                    <div class="flex items-center space-x-4">
+                        <span class="text-sm font-medium text-gray-700">
+                            ${user.name} | ID: <span class="text-blue-600">${user.id}</span>
+                        </span>
+                        <button onclick="handleLogout()" class="px-3 py-1 font-semibold rounded-xl bg-gray-200 text-gray-800 hover:bg-gray-300 transition duration-200">
+                            Keluar
+                        </button>
+                    </div>
+                </header>
+                <main class="container mx-auto px-4 py-8">
+                    ${content}
+                </main>
+                <footer class="p-4 text-center text-xs text-gray-500 border-t mt-8">
+                    Aplikasi Penjadwalan Kelas Offline | Data disimpan di localStorage
+                </footer>
+            `;
+        }
+
+        // --- HANDLER LOGIC & MAIN RENDERER ---
+        
+        function handleLogin() {
+            const username = document.getElementById('login-username').value.toLowerCase();
+            const errorEl = document.getElementById('login-error');
+            errorEl.classList.add('hidden');
+
+            const user = MOCK_USERS_ARRAY.find(u => u.name.toLowerCase().includes(username) || u.id.toLowerCase().includes(username) || u.role.toLowerCase() === username);
+
+            if (user) {
+                appState.user = user;
+                renderApp();
+            } else {
+                errorEl.textContent = 'Nama pengguna tidak ditemukan. Coba: admin, guru1, siswa1, atau siswa2.';
+                errorEl.classList.remove('hidden');
+            }
+        }
+        
+        function handleLogout() {
+            appState.user = null;
+            renderApp();
+        }
+
+        function handleScheduleSubmit(event) {
+            event.preventDefault();
+            closeModal(); 
+            const form = event.target;
+            const isEdit = !!form.scheduleId.value;
+            const newSchedule = {
+                id: isEdit ? form.scheduleId.value : generateId('S'),
+                day: form.day.value,
+                time: form.time.value,
+                subject: form.subject.value,
+                class: form.class.value,
+                teacher: form.teacher.value,
+                isActive: true
+            };
+            
+            try {
+                if (isEdit) {
+                    // Update
+                    const index = appState.schedules.findIndex(s => s.id === newSchedule.id);
+                    if (index > -1) {
+                        appState.schedules[index] = newSchedule;
+                    }
+                } else {
+                    // Add new
+                    appState.schedules.push(newSchedule);
+                }
+                saveDataToLocalStorage();
+                renderApp();
+            } catch (error) {
+                console.error("Kesalahan menyimpan jadwal:", error);
+                alert("Gagal menyimpan jadwal.");
+            }
+        }
+
+        function openScheduleModal(id = null) {
+            const isEdit = id !== null;
+            const item = isEdit ? appState.schedules.find(s => s.id === id) : { id: '', day: 'Senin', time: '08:00', subject: '', class: '', teacher: '' };
+            if (isEdit && !item) return;
+
+            const formContent = `
+                <form onsubmit="handleScheduleSubmit(event)" id="schedule-form" class="space-y-4">
+                    <input type="hidden" name="scheduleId" value="${item.id}">
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700">Hari</label>
+                        <select name="day" class="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 p-2" required>
+                            ${DAYS_OF_WEEK.map(day => `<option value="${day}" ${item.day === day ? 'selected' : ''}>${day}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700">Waktu (HH:MM)</label>
+                        <input type="time" name="time" value="${item.time}" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition duration-150" required />
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700">Mata Pelajaran</label>
+                        <input type="text" name="subject" value="${item.subject}" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition duration-150" required />
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700">Kelas</label>
+                        <input type="text" name="class" value="${item.class}" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition duration-150" required />
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700">Guru Pengajar</label>
+                        <input type="text" name="teacher" value="${item.teacher}" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition duration-150" required />
+                    </div>
+                    <div class="flex justify-end space-x-2 pt-4">
+                        <button type="button" onclick="closeModal()" class="px-4 py-2 font-semibold rounded-xl bg-gray-200 text-gray-800 hover:bg-gray-300">Batal</button>
+                        <button type="submit" class="px-4 py-2 font-semibold rounded-xl bg-blue-600 text-white hover:bg-blue-700">${isEdit ? 'Simpan Perubahan' : 'Tambah Jadwal'}</button>
+                    </div>
+                </form>
+            `;
+
+            appState.modal = {
+                isOpen: true,
+                title: isEdit ? 'Edit Jadwal Pelajaran' : 'Tambah Jadwal Baru',
+                content: formContent
+            };
+            renderApp();
+        }
+
+        function deleteSchedule(id) {
+            if (confirm('Anda yakin ingin menghapus jadwal ini? Tindakan ini tidak dapat dibatalkan.')) {
+                try {
+                    // Soft delete (set isActive: false)
+                    const index = appState.schedules.findIndex(s => s.id === id);
+                    if (index > -1) {
+                        appState.schedules[index].isActive = false;
+                    }
+                    saveDataToLocalStorage();
+                    renderApp();
+                } catch (error) {
+                    console.error("Kesalahan menghapus jadwal:", error);
+                    alert("Gagal menghapus jadwal.");
+                }
+            }
+        }
+
+        // --- Absensi Diri Handlers ---
+        function updateSelfAttendanceMessage(text, isSuccess) {
+            const messageEl = document.getElementById('self-attendance-message');
+            if (messageEl) {
+                messageEl.textContent = text;
+                messageEl.classList.remove('hidden', 'bg-red-100', 'text-red-700', 'bg-green-100', 'text-green-700');
+                if (isSuccess) {
+                    messageEl.classList.add('bg-green-100', 'text-green-700');
+                } else {
+                    messageEl.classList.add('bg-red-100', 'text-red-700');
+                }
+            }
+        }
+        
+        function handleCheckIn() {
+            const user = appState.user;
+            const today = getCurrentDate();
+            const docKey = `${today}-${user.id}`;
+            const now = getCurrentTime();
+
+            try {
+                appState.selfAttendance[docKey] = {
+                    date: today,
+                    userId: user.id,
+                    userName: user.name,
+                    role: user.role,
+                    checkIn: now,
+                    status: 'Hadir',
+                    updatedAt: new Date().toISOString(),
+                };
+                saveDataToLocalStorage();
+                renderApp();
+                updateSelfAttendanceMessage(`Berhasil Check-In pada pukul ${now}!`, true);
+            } catch (error) {
+                console.error("Kesalahan saat check-in:", error);
+                updateSelfAttendanceMessage('Gagal melakukan Check-In.', false);
+            }
+        }
+
+        function handleCheckOut() {
+            const user = appState.user;
+            const today = getCurrentDate();
+            const docKey = `${today}-${user.id}`;
+            const now = getCurrentTime();
+            
+            try {
+                if (appState.selfAttendance[docKey] && !appState.selfAttendance[docKey].checkOut) {
+                    appState.selfAttendance[docKey].checkOut = now;
+                    appState.selfAttendance[docKey].updatedAt = new Date().toISOString();
+                    saveDataToLocalStorage();
+                    renderApp();
+                    updateSelfAttendanceMessage(`Berhasil Check-Out pada pukul ${now}!`, true);
+                } else {
+                    updateSelfAttendanceMessage('Anda belum Check-In atau sudah Check-Out.', false);
+                }
+            } catch (error) {
+                console.error("Kesalahan saat check-out:", error);
+                updateSelfAttendanceMessage('Gagal melakukan Check-Out.', false);
+            }
+        }
+
+        // --- Absensi Siswa Handlers ---
+
+        function loadStudentAttendance() {
+            // Ini dipicu saat tanggal berubah di dashboard Guru
+            // Kita hanya perlu me-render ulang untuk memuat state absensi terbaru
+            renderApp();
+        }
+
+        function handleSaveStudentAttendance() {
+            const date = document.getElementById('attendance-date').value;
+            const studentBody = document.getElementById('student-attendance-body');
+            const rows = studentBody.querySelectorAll('tr');
+            const user = appState.user;
+            const messageEl = document.getElementById('attendance-message');
+            messageEl.classList.add('hidden');
+            
+            try {
+                for (const row of rows) {
+                    const studentId = row.dataset.studentId;
+                    const student = MOCK_USERS_ARRAY.find(u => u.id === studentId);
+                    const status = row.querySelector('.status-select').value;
+                    
+                    const docKey = `${date}-${user.class}-${studentId}`;
+                    
+                    appState.studentAttendance[docKey] = {
+                        date: date,
+                        class: user.class,
+                        studentId: studentId,
+                        studentName: student.name,
+                        teacherId: user.id,
+                        status: status,
+                        updatedAt: new Date().toISOString(),
+                    };
+                }
+                saveDataToLocalStorage();
+                renderApp(); // Render ulang untuk memastikan tampilan sinkron
+                messageEl.textContent = 'Absensi Siswa berhasil disimpan secara lokal!';
+                messageEl.classList.remove('hidden');
+                messageEl.classList.add('bg-green-100', 'text-green-700');
+            } catch (error) {
+                console.error("Kesalahan menyimpan absensi siswa:", error);
+                messageEl.textContent = 'Gagal menyimpan absensi siswa.';
+                messageEl.classList.remove('hidden');
+                messageEl.classList.add('bg-red-100', 'text-red-700');
+            }
+        }
+
+        // Fungsi utama untuk merender seluruh aplikasi
+        function renderApp() {
+            const appDiv = document.getElementById('app');
+            let content = '';
+
+            if (appState.user) {
+                content = renderDashboard();
+            } else {
+                content = renderLogin();
+            }
+            
+            // Render the main content
+            appDiv.innerHTML = content + renderModal();
+
+            // Attach event listeners after rendering
+            if (!appState.user) {
+                document.getElementById('login-button')?.addEventListener('click', handleLogin);
+            }
+        }
+
+        // Inisialisasi Aplikasi
+        window.addEventListener('load', () => {
+            loadInitialData(); // Load data dari localStorage
+            renderApp();
+            
+            // Menempelkan fungsi global ke window untuk inline HTML event handlers
+            window.openScheduleModal = openScheduleModal;
+            window.handleScheduleSubmit = handleScheduleSubmit;
+            window.deleteSchedule = deleteSchedule;
+            window.handleLogout = handleLogout;
+            window.handleCheckIn = handleCheckIn;
+            window.handleCheckOut = handleCheckOut;
+            window.handleSaveStudentAttendance = handleSaveStudentAttendance;
+            window.loadStudentAttendance = loadStudentAttendance;
+        });
+    </script>
+</body>
+</html>
